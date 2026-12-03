@@ -74,7 +74,7 @@ It is deliberately small. Read this before changing anything.
   release, tags it, and writes the notes from `.github/release.yml`. A major bump is refused
   there and is cut by hand.
 - Consumers pin by tag, never by branch or path.
-- Not released yet. The API breakage check in `.github/workflows/ci.yml` is off until 1.0.0.
+- Released as 0.x. The API breakage check in `.github/workflows/ci.yml` is off until 1.0.0.
 
 ## CI
 
