@@ -256,7 +256,7 @@ Each driver proves the delivery contract in its own tests, against its own broke
 
 ## 🧰 Release Info
 
-- Versioning: [Semantic Versioning](https://semver.org). Not released yet: the public API may
+- Versioning: [Semantic Versioning](https://semver.org). Released as 0.x: the public API may
   change until 1.0.0, and CI's API breakage check turns on from that release.
 - Release notes: [GitHub Releases](https://github.com/swift-microservices/swift-events/releases)
 - Version compatibility: CI tests Swift 6.3 and 6.4 (plus nightly toolchains) on Linux x86_64 and
