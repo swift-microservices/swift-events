@@ -1,0 +1,19 @@
+name: PR
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  library:
+    name: Library
+    uses: swift-microservices/ci/.github/workflows/library.yml@66d74c9b5e8c633e7c4f1f394ffc0a392eb1fc3b  # 1.9.1
+    with:
+      api_breakage_check_enabled: false
