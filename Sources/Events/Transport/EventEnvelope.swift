@@ -8,15 +8,17 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
-/// An event as transports see it: identity, metadata and encoded payload.
+/// An event as transports see it: its identity, its metadata and its encoded
+/// payload.
 ///
-/// The fields follow the CloudEvents 1.0 attributes, so an envelope can be
-/// written to and read from any broker in CloudEvents binary mode with
-/// ``cloudEventsHeaders(prefix:)`` and ``init(cloudEventsHeaders:prefix:payload:)``.
-///
-/// Transports never see Swift event types, only this, so every transport
-/// moves the same bytes.
+/// The fields follow the CloudEvents 1.0 attributes, so a transport can write an
+/// envelope to any broker in CloudEvents binary mode with
+/// ``cloudEventsHeaders(prefix:)``, and read one back with
+/// ``init(cloudEventsHeaders:prefix:payload:)``. Transports only see envelopes,
+/// so a handler receives the same facts whichever transport carried its event.
 public struct EventEnvelope: Sendable {
+    /// The event's unique ID.
+    ///
     /// CloudEvents `id`.
     public let id: EventID
     /// The event's ``Event/eventName``.
@@ -27,6 +29,8 @@ public struct EventEnvelope: Sendable {
     ///
     /// CloudEvents `source`.
     public let source: String
+    /// When the event was published.
+    ///
     /// CloudEvents `time`.
     public let publishedAt: Date
     /// Groups every event in one logical flow.

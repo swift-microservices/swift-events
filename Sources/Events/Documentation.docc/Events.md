@@ -1,24 +1,18 @@
 # ``Events``
 
-Publish events and handle them in other modules, in process or through a broker.
+Publish events in one module and handle them in others, in process or through a message broker.
 
 ## Overview
 
-`Events` is an event bus for Swift services. A module publishes an ``Event`` without knowing who
-handles it, and other modules subscribe handlers to it, each as its own subscription group that
-receives its own copy.
+Events decouple the parts of a service. A module publishes an ``Event`` without knowing who
+reacts to it, and other modules subscribe handlers. Each handler belongs to a subscription group,
+and every group receives its own copy of every event, so billing and email can both react when an
+order is placed.
 
-The bus runs as a `Service` under swift-service-lifecycle: it limits how many handlers run at
-once, drains on graceful shutdown, and logs through the task-local `Logger.current`. Middleware
-wraps every publish and every handled delivery, and adds tracing and metrics when you ask for
-them. Events move through an ``EventTransport``: ``MemoryTransport`` within one process, or a
-broker transport between services.
-
-Every event travels in an ``EventEnvelope`` whose fields follow the CloudEvents 1.0 attributes,
-including a correlation ID shared by every event in one flow and the ID of the event that caused
-it, which the bus fills in for events published while handling another.
-
-### Example
+An ``EventBus`` runs as a service alongside the rest of your application. It handles a bounded
+number of events at once, keeps related events in order, and finishes its work when the
+application shuts down. Events travel through an ``EventTransport``: ``MemoryTransport`` keeps
+them in process, and a broker transport carries them between services.
 
 ```swift
 struct OrderPlaced: Event {
@@ -35,34 +29,33 @@ struct CreateInvoice: EventHandler {
     }
 }
 
-let events = EventBus(.memory) {
-    TracingEventMiddleware()
-    MetricsEventMiddleware()
-}
+let events = EventBus(.memory)
 events.subscribe(CreateInvoice(invoices: invoices))
 
-try await events.publish(OrderPlaced(orderId: id))
+let services = ServiceGroup(services: [events, app], gracefulShutdownSignals: [.sigterm], logger: logger)
+try await services.run()
 ```
+
+Every event travels in an ``EventEnvelope`` that follows the CloudEvents specification, so
+services written in other languages can read it. When a handler publishes an event, the bus
+records which event caused it, so you can follow a flow of events across your system.
 
 ## Topics
 
 ### Essentials
 
+- <doc:GettingStarted>
 - <doc:EventsAndFlows>
-- <doc:WritingATransport>
-
-### The bus
-
 - ``EventBus``
-- ``EventBusOptions``
-- ``EventBusError``
-
-### Events and handlers
-
 - ``Event``
 - ``EventHandler``
+
+### Handling events
+
 - ``EventContext``
 - ``EventID``
+- ``EventBusOptions``
+- ``EventBusError``
 
 ### Module boundaries
 
@@ -72,16 +65,20 @@ try await events.publish(OrderPlaced(orderId: id))
 ### Middleware
 
 - ``EventMiddleware``
-- ``EventMiddlewareBuilder``
 - ``TracingEventMiddleware``
 - ``MetricsEventMiddleware``
-- ``PassthroughEventMiddleware``
-- ``ConditionalEventMiddleware``
 
 ### Transports
 
+- <doc:WritingATransport>
 - ``EventTransport``
 - ``MemoryTransport``
 - ``EventEnvelope``
 - ``EventDelivery``
-- ``EventSubscriptionKey``
+- ``EventSubscription``
+
+### Supporting types
+
+- ``EventMiddlewareBuilder``
+- ``PassthroughEventMiddleware``
+- ``ConditionalEventMiddleware``

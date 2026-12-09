@@ -11,64 +11,52 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// Publishes events and runs the handlers subscribed to them.
+/// An event bus: it publishes events and runs the handlers subscribed to them.
 ///
-/// ```swift
-/// let events = EventBus(.memory)
-///
-/// events.subscribe(CreateInvoice(invoices: invoices))
-///
-/// try await events.publish(OrderPlaced(orderId: id))
-///
-/// let services = ServiceGroup(services: [events, app], gracefulShutdownSignals: [.sigterm], logger: logger)
-/// ```
-///
-/// Handler failures are logged, not retried. Whether an event survives a
-/// crash depends on the transport: ``MemoryTransport`` keeps nothing.
-///
-/// ## Middleware
-///
-/// Middleware wraps every publish and every handled delivery. Add
-/// ``TracingEventMiddleware`` and ``MetricsEventMiddleware``, or write your own
-/// ``EventMiddleware``:
+/// Subscribe handlers before the bus runs, publish from anywhere, and run the
+/// bus as a `Service` in a `ServiceGroup`, listed before the services that
+/// publish so they stop first:
 ///
 /// ```swift
 /// let events = EventBus(.memory) {
 ///     TracingEventMiddleware()
 ///     MetricsEventMiddleware()
 /// }
+/// events.subscribe(CreateInvoice(invoices: invoices))
+///
+/// let services = ServiceGroup(services: [events, app], gracefulShutdownSignals: [.sigterm], logger: logger)
+/// try await services.run()
 /// ```
 ///
-/// ## Logging
+/// The bus runs up to ``EventBusOptions/maxConcurrentHandlers`` handlers at once.
+/// Each subscription group handles events that share a ``Event/partitionKey``
+/// one at a time, in the order the transport delivers them. A failing handler
+/// is logged, not retried.
 ///
 /// The bus logs through the task-local `Logger.current`, so bind your logger
 /// with `withLogger(_:_:)` around the `ServiceGroup`. Each handler runs in a
-/// `withLogger(mergingMetadata:_:)` scope: `Logger.current` inside a handler,
+/// `withLogger(mergingMetadata:_:)` scope, so `Logger.current` inside a handler,
 /// and in anything it calls, carries `event.id`, `event.correlation_id`,
 /// `event.name` and `event.group`.
 ///
-/// ## Shutdown
-///
-/// On graceful shutdown the bus stops the transport's deliveries, then handles
-/// the ones it already received. A handler that publishes during that drain
-/// gets ``EventBusError/Code/stopped`` and its event is dropped. Cancelling the
-/// bus instead cancels running handlers and skips the rest; their deliveries
-/// aren't acknowledged.
+/// On graceful shutdown the bus stops the transport receiving, then handles
+/// the deliveries it already took. Cancelling the bus instead cancels running
+/// handlers and handles nothing more; their deliveries aren't acknowledged, so
+/// a durable transport delivers them again.
 public struct EventBus<Transport: EventTransport>: Service, EventPublisher, EventSubscriber {
     let transport: Transport
     let options: EventBusOptions
     let middleware: any EventMiddleware
     let registry = EventRegistry()
-    private let decoder = JSONDecoder()
-    private let encoder = JSONEncoder()
+    private let encoder = JSONEncoder.eventPayloads()
+    private let decoder = JSONDecoder.eventPayloads()
 
-    /// Creates a bus on `transport`.
+    /// Creates a bus on a transport.
     ///
     /// - Parameters:
-    ///   - transport: Moves events between publishers and handlers.
-    ///   - options: Handler concurrency.
-    ///   - middleware: Wraps every publish and every handled delivery. The
-    ///     first middleware listed is the outermost.
+    ///   - transport: Carries events between publishers and handlers, such as ``EventTransport/memory``.
+    ///   - options: Handler concurrency and the source written to each event.
+    ///   - middleware: Wraps every publish and every handled delivery. The first middleware listed is the outermost.
     public init(
         _ transport: Transport,
         options: EventBusOptions = .init(),
@@ -81,42 +69,41 @@ public struct EventBus<Transport: EventTransport>: Service, EventPublisher, Even
 
     // MARK: Subscribe
 
-    /// Subscribe a closure to an event as part of `group`.
+    /// Subscribes a closure to events of type `eventType` as part of `group`.
     ///
-    /// For handlers with
-    /// dependencies or state, conform a type to ``EventHandler`` and use
-    /// ``EventSubscriber/subscribe(_:)`` instead.
+    /// For a handler with dependencies or state, conform a type to
+    /// ``EventHandler`` and use ``EventSubscriber/subscribe(_:)`` instead.
     ///
-    /// Each group receives every event once. Must be called before the bus
-    /// starts running; subscribing the same event and group twice is a
-    /// programmer error.
+    /// - Precondition: The bus isn't running yet, and `group` isn't already
+    ///   subscribed to the event.
     public func subscribe<E: Event>(
-        to: E.Type,
+        to eventType: E.Type,
         group: String,
-        handler: @escaping @Sendable (E, EventContext) async throws -> Void
+        handler: nonisolated(nonsending) @escaping @Sendable (E, EventContext) async throws -> Void
     ) {
-        let key = EventSubscriptionKey(eventName: E.eventName, group: group)
-        registry.register(key) { envelope, context in
+        let subscription = EventSubscription(eventName: E.eventName, group: group)
+        registry.register(subscription) { envelope, context in
             let event = try decoder.decode(E.self, from: envelope.payload)
             try await handler(event, context)
         }
-        transport.registerSubscription(key)
+        transport.register(subscription)
     }
 
     // MARK: Publish
 
-    /// Publish an event to every subscribed group.
+    /// Publishes an event to every group subscribed to it.
     ///
-    /// Returns once the transport has accepted the event, not once handlers
-    /// ran. Events with no subscribers are dropped.
+    /// Returns once the transport has accepted the event, without waiting for
+    /// handlers to run. Called from a handler, or from anything it calls, the new event
+    /// joins the handled event's flow: it inherits its correlation ID and names
+    /// it as its cause. Otherwise the event starts a new flow.
     ///
-    /// Called from a handler, or from anything it calls, the new event joins
-    /// the handled event's flow: it inherits its ``EventEnvelope/correlationId``
-    /// and records it as its ``EventEnvelope/causationId``. Otherwise the event
-    /// starts a new flow.
-    ///
-    /// Throws ``EventBusError/Code/stopped`` once the bus is shutting down,
-    /// including when called from a handler while the bus drains.
+    /// - Parameters:
+    ///   - event: The event to publish.
+    ///   - headers: Free-form metadata to send with the event.
+    /// - Throws: An `EncodingError` when the event doesn't encode, or the
+    ///   transport's error, such as ``EventBusError/Code/bufferFull`` from
+    ///   ``MemoryTransport``.
     public func publish<E: Event>(_ event: E, headers: [String: String]) async throws {
         let cause = HandlingScope.envelope
         let envelope = EventEnvelope(
@@ -128,63 +115,65 @@ public struct EventBus<Transport: EventTransport>: Service, EventPublisher, Even
             headers: headers,
             payload: try encoder.encode(event)
         )
-        let transport = self.transport
-        try await middleware.publish(envelope) { envelope in
-            try await transport.publish(envelope)
-        }
+        try await middleware.publish(envelope, next: transport.publish)
     }
 
     // MARK: Run
 
     /// Handles deliveries until the bus shuts down.
     ///
-    /// The transport's deliveries are consumed inside one structured scope:
-    /// the transport's receiving side, every handler and every acknowledgement
-    /// finish before `run()` returns. Graceful shutdown handles the deliveries
-    /// already received; cancellation cancels running handlers and skips the
-    /// rest.
+    /// The transport's receiving side, every handler and every acknowledgement
+    /// finish before `run()` returns.
+    ///
+    /// - Throws: The transport's error when receiving fails.
     public func run() async throws {
         registry.close()
-        let transport = self.transport
-
-        try await transport.withDeliveries { deliveries in
-            try await withTaskCancellationOrGracefulShutdownHandler {
+        try await withTaskCancellationOrGracefulShutdownHandler {
+            try await transport.withDeliveries { deliveries in
                 try await consume(deliveries)
-            } onCancelOrGracefulShutdown: {
-                transport.stop()
             }
+        } onCancelOrGracefulShutdown: {
+            transport.stop()
         }
     }
 
-    /// Processes deliveries concurrently, at most `maxConcurrentHandlers` at a
-    /// time, until the sequence finishes.
+    /// Handles deliveries until the sequence ends or the bus is cancelled.
     ///
-    /// Returns after every started delivery has been processed. If the
-    /// sequence throws, running handlers are cancelled and the error is
-    /// rethrown.
+    /// At most `maxConcurrentHandlers` deliveries are in progress at once,
+    /// counting those waiting for an earlier delivery with the same
+    /// ``OrderingKey``. A delivery is only taken from the transport when it fits.
     private func consume(_ deliveries: Transport.Deliveries) async throws {
-        let limit = options.maxConcurrentHandlers
+        let queues = OrderingQueues<EventDelivery<Transport.Receipt>>()
 
         try await withThrowingTaskGroup(of: Void.self) { group in
             var running = 0
-            for try await delivery in deliveries {
-                if running == limit {
-                    // Wait for a handler slot before taking the next delivery,
-                    // so a slow handler slows down consumption instead of
-                    // piling up tasks.
-                    _ = try await group.next()
+            var iterator = deliveries.makeAsyncIterator()
+            while !Task.isCancelled {
+                if running + queues.count >= options.maxConcurrentHandlers {
+                    try await group.next()
                     running -= 1
+                    continue
                 }
-                group.addTask(name: "process \(delivery.envelope.name) -> \(delivery.group)") {
-                    await process(delivery)
-                }
+                guard let delivery = try await iterator.next(isolation: #isolation) else { break }
+                let key = OrderingKey(delivery)
+                if let key, !queues.claim(key, for: delivery) { continue }
+
                 running += 1
+                group.addTask(name: "process \(delivery.envelope.name) -> \(delivery.group)") {
+                    // Handle the delivery, then each one queued behind it.
+                    var delivery = delivery
+                    while true {
+                        await process(delivery)
+                        guard let key, !Task.isCancelled, let next = queues.next(for: key) else { return }
+                        delivery = next
+                    }
+                }
             }
-            // Leaving the group waits for the handlers still running.
+            // Leaving the group waits for the deliveries in progress, and those queued behind them.
         }
     }
 
-    /// Runs the handler for one delivery, then acknowledges it.
+    /// Handles one delivery, then acknowledges it unless shutdown interrupted it.
     private func process(_ delivery: EventDelivery<Transport.Receipt>) async {
         let envelope = delivery.envelope
         let metadata: Logger.Metadata = [
@@ -195,13 +184,10 @@ public struct EventBus<Transport: EventTransport>: Service, EventPublisher, Even
         ]
 
         await withLogger(mergingMetadata: metadata) { logger in
-            await HandlingScope.$envelope.withValue(envelope) {
+            let isFinished = await HandlingScope.$envelope.withValue(envelope) {
                 await handle(delivery, logger: logger)
             }
-
-            // A cancelled handler may not have finished; leave the delivery
-            // unacknowledged so a durable transport delivers it again.
-            guard !Task.isCancelled else { return }
+            guard isFinished else { return }
             do {
                 try await transport.acknowledge(delivery)
             } catch {
@@ -210,38 +196,36 @@ public struct EventBus<Transport: EventTransport>: Service, EventPublisher, Even
         }
     }
 
-    /// Runs the handler for one delivery through the middleware, logging how
-    /// it failed.
-    private func handle(_ delivery: EventDelivery<Transport.Receipt>, logger: Logger) async {
-        let envelope = delivery.envelope
-        let key = EventSubscriptionKey(eventName: envelope.name, group: delivery.group)
-        guard let handler = registry.handler(for: key) else {
+    /// Runs the subscribed handler through the middleware, and logs how it failed.
+    ///
+    /// - Returns: Whether handling finished, so the delivery can be acknowledged.
+    ///   Handling interrupted by shutdown didn't, and a durable transport should
+    ///   deliver the event again.
+    private func handle(_ delivery: EventDelivery<Transport.Receipt>, logger: Logger) async -> Bool {
+        let subscription = EventSubscription(eventName: delivery.envelope.name, group: delivery.group)
+        guard let handler = registry.handler(for: subscription) else {
             logger.warning("No handler registered for delivery")
-            return
+            return true
         }
-
-        let context = EventContext(
-            eventId: envelope.id,
-            eventName: envelope.name,
-            source: envelope.source,
-            group: delivery.group,
-            publishedAt: envelope.publishedAt,
-            correlationId: envelope.correlationId,
-            causationId: envelope.causationId,
-            partitionKey: envelope.partitionKey,
-            headers: envelope.headers
-        )
+        guard !Task.isCancelled else { return false }
 
         do {
-            try await middleware.handle(envelope, context: context) { envelope, context in
-                try await handler(envelope, context)
+            let context = EventContext(envelope: delivery.envelope, group: delivery.group)
+            try await middleware.handle(delivery.envelope, context: context) { envelope in
+                try await handler(envelope, EventContext(envelope: envelope, group: delivery.group))
             }
-        } catch is CancellationError {
-            // Shutdown, not a handler failure.
+        } catch  where error.isShutdownInterruption {
+            logger.warning("Event handler interrupted by shutdown", error: error)
+            return false
         } catch let error as DecodingError {
             logger.error("Failed to decode event payload", error: error)
         } catch {
             logger.error("Event handler failed", error: error)
         }
+        return true
     }
+}
+
+extension EventBus: CustomStringConvertible {
+    public var description: String { "EventBus<\(Transport.self)>" }
 }
