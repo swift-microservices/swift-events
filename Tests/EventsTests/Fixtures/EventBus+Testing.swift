@@ -24,8 +24,9 @@ func whileRunning<Transport: EventTransport>(
     }
 }
 
-/// Runs the bus while `body` executes, then shuts it down gracefully and waits
-/// for it to finish handling. `body` can trigger the shutdown earlier itself.
+/// Runs the bus while `body` executes, then shuts it down gracefully.
+///
+/// Returns once the bus finishes handling. `body` can trigger the shutdown earlier itself.
 func runUntilShutdown<Transport: EventTransport>(
     _ bus: EventBus<Transport>,
     _ body: @Sendable (GracefulShutdownTestTrigger) async throws -> Void
