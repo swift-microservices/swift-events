@@ -15,8 +15,9 @@ changing anything.
 - The `EventTransport`, `EventMiddleware` and `EventSubscriber` protocols are implemented by other
   packages, so any change to them breaks those packages. Their async closure parameters spell
   `nonisolated(nonsending)` explicitly, so the requirement reads the same whatever the
-  conformer's language mode; `EventsConformanceTests` builds without
-  `NonisolatedNonsendingByDefault` to prove such conformances compile and run.
+  conformer's language mode. Keep that spelling: this package enables
+  `NonisolatedNonsendingByDefault`, so nothing here fails without it, but conformers that
+  don't enable the feature would.
 - Payloads are JSON with sorted keys and RFC 3339 dates. Like the envelope, that's wire format.
 - Public enums are avoided where cases may be added: `EventBusError.Code` is a struct with static
   members, so new codes are additive.
