@@ -38,10 +38,10 @@ share a broker's topics.
   bus or its transport.
 - 🔗 **Flows**: an event published while handling another joins its flow, with the same
   correlation ID and the handled event as its cause.
-- 🚦 **Bounded concurrency**: at most `maxConcurrentHandlers` handlers run at once, and with `1`
-  they run in publish order.
-- 🔌 **Middleware**: wrap every publish and every handled delivery, as swift-jobs and Hummingbird
-  do.
+- 🚦 **Bounded concurrency, kept in order**: at most `maxConcurrentHandlers` handlers run at
+  once, and each group handles events with the same partition key one at a time, in order.
+- 🔌 **Middleware**: wrap every publish and every handled delivery to add tracing, metrics or your
+  own headers.
 - 🧪 **Easy to test**: call a handler directly with an `EventContext`, no bus needed.
 
 ### Rules to know
@@ -53,8 +53,10 @@ share a broker's topics.
   a broker's stream.
 - **Publish after your transaction commits.** Handlers run asynchronously and may otherwise see
   uncommitted state.
-- **A failing handler is logged, not retried.** The `.memory` transport keeps nothing across a
-  restart.
+- **A failing handler is logged, not retried,** and its delivery is acknowledged all the same.
+- **Make handlers idempotent.** A durable transport delivers again any event whose handler didn't
+  finish, so a handler may see an event more than once; `context.eventId` identifies it. The
+  `.memory` transport keeps nothing across a restart.
 
 ## 🏁 Getting Started
 
@@ -67,11 +69,12 @@ To install or upgrade Swift, see https://www.swift.org/install/
 
 ### Adding as a dependency
 
-Add the package to your `Package.swift`, and the `Events` product to your targets:
+Add the package to your `Package.swift`, and the `Events` product to your targets. Until 1.0.0,
+a minor version may break the API, so allow patch updates only:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/swift-microservices/swift-events.git", from: "0.1.0")
+    .package(url: "https://github.com/swift-microservices/swift-events.git", .upToNextMinor(from: "0.1.0"))
 ],
 targets: [
     .target(
@@ -83,6 +86,10 @@ targets: [
 ]
 ```
 
+Running the bus in a `ServiceGroup` also uses
+[swift-service-lifecycle](https://github.com/swift-server/swift-service-lifecycle) and
+[swift-log](https://github.com/apple/swift-log), which your executable target depends on directly.
+
 ### Usage
 
 #### Publishing and handling an event
@@ -92,6 +99,7 @@ group, and holds its dependencies:
 
 ```swift
 import Events
+import Foundation
 
 struct OrderPlaced: Event {
     static let eventName = "orders.order-placed.v1"
@@ -128,6 +136,9 @@ bus drains what's left, and bind your logger with `withLogger`, so the bus and i
 through it:
 
 ```swift
+import Logging
+import ServiceLifecycle
+
 let logger = Logger(label: "orders")
 try await withLogger(logger) { logger in
     let services = ServiceGroup(
@@ -171,10 +182,10 @@ let events = EventBus(.memory) {
 }
 ```
 
-`TracingEventMiddleware` traces publishing in a producer span and handling in a consumer span that
-continues the publisher's trace. `MetricsEventMiddleware` records `events.published`,
-`events.handled` by outcome, and `events.handler.duration`. Write your own by conforming to
-`EventMiddleware`.
+`TracingEventMiddleware` traces publishing in a `send` span and handling in a `process` span that
+continues the publisher's trace, with OpenTelemetry's messaging attributes.
+`MetricsEventMiddleware` records `events.published`, `events.handled` by outcome, and
+`events.handler.duration`. Write your own by conforming to `EventMiddleware`.
 
 #### Testing a handler
 
@@ -195,16 +206,21 @@ Call it directly with a context; everything but the event name and group has a d
 
 | Option | Default | |
 | --- | --- | --- |
-| `maxConcurrentHandlers` | `16` | Handlers running at the same time. `1` keeps publish order. |
+| `maxConcurrentHandlers` | `16` | Handlers running at the same time. `1` handles every event in order. |
 | `source` | process name | Identifies this service in each event's `source`, such as `/orders-service`. |
+
+```swift
+let events = EventBus(.memory, options: EventBusOptions(maxConcurrentHandlers: 32, source: "/orders-service"))
+```
 
 ## 📘 Documentation
 
 - [API Documentation](https://swiftpackageindex.com/swift-microservices/swift-events/documentation)
   - the full reference on Swift Package Index
+- [Getting started](https://swiftpackageindex.com/swift-microservices/swift-events/documentation/events/gettingstarted)
+  - define an event, handle it, and run the bus in your service
 - [Events and flows](https://swiftpackageindex.com/swift-microservices/swift-events/documentation/events/eventsandflows)
-  - the envelope's CloudEvents attributes, correlation and causation, partition keys, and
-  shutdown
+  - what an event carries, flows, ordering, delivery guarantees and shutdown
 - [Writing a transport](https://swiftpackageindex.com/swift-microservices/swift-events/documentation/events/writingatransport)
   - what a transport implements, and how it maps envelopes onto a broker's messages
 
@@ -212,7 +228,7 @@ Transports:
 
 | Transport | Package |
 | --- | --- |
-| `.memory` | built in: in process, up to 10,000 buffered events by default |
+| `.memory` | Built in: in process, up to 10,000 buffered events by default |
 
 ## 🧰 Release Info
 

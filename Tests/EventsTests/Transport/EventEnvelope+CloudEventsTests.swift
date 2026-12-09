@@ -78,6 +78,23 @@ struct EventEnvelopeCloudEventsTests {
         #expect(read.headers == ["ce_comexampleextension": "value"], "Unknown extensions are kept")
     }
 
+    @Test func matchesHeaderNamesCaseInsensitively() throws {
+        let read = try EventEnvelope(
+            cloudEventsHeaders: [
+                "Ce-Specversion": "1.0",
+                "Ce-Id": "1",
+                "Ce-Type": "t",
+                "Ce-Source": "/s",
+                "Content-Type": "application/json",
+            ],
+            prefix: "ce-",
+            payload: Data()
+        )
+
+        #expect(read.id == EventID("1"))
+        #expect(read.headers.isEmpty)
+    }
+
     struct InvalidMessage: Sendable, CustomTestStringConvertible {
         static let valid = ["ce_specversion": "1.0", "ce_id": "1", "ce_type": "t", "ce_source": "/s"]
 

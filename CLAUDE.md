@@ -12,13 +12,20 @@ changing anything.
 - Every event travels in a CloudEvents 1.0 envelope. Envelopes are stored in brokers and read by
   other services, so a change to the envelope or its header mapping is a change to the wire
   format: it needs a migration story, not just a new release.
-- The `EventTransport` protocol is implemented by other packages, so any change to it breaks
-  them.
+- The `EventTransport`, `EventMiddleware` and `EventSubscriber` protocols are implemented by other
+  packages, so any change to them breaks those packages. Their async closure parameters spell
+  `nonisolated(nonsending)` explicitly, so the requirement reads the same whatever the
+  conformer's language mode; `EventsConformanceTests` builds without
+  `NonisolatedNonsendingByDefault` to prove such conformances compile and run.
+- Payloads are JSON with sorted keys and RFC 3339 dates. Like the envelope, that's wire format.
+- Public enums are avoided where cases may be added: `EventBusError.Code` is a struct with static
+  members, so new codes are additive.
 
 ## What does not belong here
 
 - Broker clients, connection configuration, or anything a transport package owns.
-- Retries, outboxes, or sagas. A handler's failure is logged and its delivery acknowledged.
+- Retries, outboxes, or sagas. A handler's failure is logged and its delivery acknowledged; only
+  shutdown leaves a delivery unacknowledged.
 - Logging configuration. The bus logs through swift-log's task-local `Logger.current`; the
   application binds it.
 

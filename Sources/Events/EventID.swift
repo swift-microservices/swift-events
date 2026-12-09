@@ -8,21 +8,24 @@ import FoundationEssentials
 import Foundation
 #endif
 
-/// Unique identifier of a published event.
+/// The unique identifier of a published event.
 ///
-/// Every group that receives the event sees the same `EventID`. The bus
-/// creates UUIDs, but any non-empty string is accepted, so events from other
-/// CloudEvents producers keep their IDs.
+/// Every group that receives an event, and every redelivery of it, sees the
+/// same ID, so handlers can use it to recognize an event they already handled.
+/// The bus creates UUIDs, but any non-empty string is accepted, so events from
+/// other CloudEvents producers keep their IDs.
 public struct EventID: Sendable, Hashable {
+    /// The ID as text.
     public let value: String
 
-    /// An ID from another system, such as a CloudEvents `id`.
+    /// Creates an ID from another system's identifier, such as a CloudEvents `id`.
+    ///
+    /// - Parameter value: The identifier. It should not be empty.
     public init(_ value: String) {
-        precondition(!value.isEmpty, "EventID must not be empty")
         self.value = value
     }
 
-    /// A new, unique ID.
+    /// Creates a new, unique ID.
     public init() {
         self.value = UUID().uuidString
     }

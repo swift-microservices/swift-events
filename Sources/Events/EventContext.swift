@@ -8,27 +8,39 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
-/// Context passed to an event handler alongside the event.
+/// The facts about a delivery that a handler receives alongside its event.
 ///
-/// Events the handler publishes inherit ``correlationId``, and get
-/// ``eventId`` as their causation ID, automatically.
-///
-/// For logging, read `Logger.current` in the handler: it carries `event.id`,
-/// `event.correlation_id`, `event.name` and `event.group`.
+/// Events the handler publishes inherit ``correlationId`` and get ``eventId``
+/// as their causation ID, automatically. For logging, read `Logger.current` in
+/// the handler: it carries `event.id`, `event.correlation_id`, `event.name` and
+/// `event.group`.
 public struct EventContext: Sendable {
+    /// The event's unique ID, the same for every group and every redelivery.
     public let eventId: EventID
+
+    /// The event's ``Event/eventName``.
     public let eventName: String
+
     /// The service that published the event.
     public let source: String
+
     /// The subscription group handling this delivery.
     public let group: String
+
+    /// When the event was published.
     public let publishedAt: Date
-    /// Groups every event in one logical flow.
+
+    /// The flow the event belongs to.
     public let correlationId: EventID
+
     /// The event whose handler published this one, if any.
     public let causationId: EventID?
+
+    /// The event's ``Event/partitionKey``, if any.
     public let partitionKey: String?
-    public var headers: [String: String]
+
+    /// Free-form metadata such as trace context.
+    public let headers: [String: String]
 
     /// Creates a context, such as for testing a handler by calling it directly.
     ///
@@ -43,7 +55,7 @@ public struct EventContext: Sendable {
     ///   - publishedAt: When the event was published.
     ///   - correlationId: The flow the event belongs to. Defaults to `eventId`, as for the first event in a flow.
     ///   - causationId: The event whose handler published this one, if any.
-    ///   - partitionKey: Groups events that must stay in order, if any.
+    ///   - partitionKey: The event's partition key, if any.
     ///   - headers: Free-form metadata such as trace context.
     public init(
         eventId: EventID = EventID(),
@@ -65,5 +77,20 @@ public struct EventContext: Sendable {
         self.causationId = causationId
         self.partitionKey = partitionKey
         self.headers = headers
+    }
+
+    /// Creates the context for a group receiving an envelope.
+    init(envelope: EventEnvelope, group: String) {
+        self.init(
+            eventId: envelope.id,
+            eventName: envelope.name,
+            source: envelope.source,
+            group: group,
+            publishedAt: envelope.publishedAt,
+            correlationId: envelope.correlationId,
+            causationId: envelope.causationId,
+            partitionKey: envelope.partitionKey,
+            headers: envelope.headers
+        )
     }
 }

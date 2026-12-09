@@ -19,6 +19,14 @@ let swiftSettings: [SwiftSetting] = [
     .enableUpcomingFeature("NonisolatedNonsendingByDefault"),
 ]
 
+// Most packages that conform to this one's protocols don't enable
+// NonisolatedNonsendingByDefault; EventsConformanceTests builds like them.
+let swiftSettingsWithoutNonsending: [SwiftSetting] = [
+    .enableUpcomingFeature("ExistentialAny"),
+    .enableUpcomingFeature("MemberImportVisibility"),
+    .enableUpcomingFeature("InternalImportsByDefault"),
+]
+
 let package = Package(
     name: "swift-events",
     platforms: [
@@ -60,6 +68,13 @@ let package = Package(
                 .product(name: "ServiceLifecycleTestKit", package: "swift-service-lifecycle"),
             ],
             swiftSettings: swiftSettings
+        ),
+        .testTarget(
+            name: "EventsConformanceTests",
+            dependencies: [
+                .target(name: "Events")
+            ],
+            swiftSettings: swiftSettingsWithoutNonsending
         ),
     ],
     swiftLanguageModes: [.v6]

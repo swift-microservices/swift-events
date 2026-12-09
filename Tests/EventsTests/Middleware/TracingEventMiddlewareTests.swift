@@ -9,7 +9,7 @@ import Tracing
 
 @Suite(.timeLimit(.minutes(1)))
 struct TracingEventMiddlewareTests {
-    @Test func theHandlerSpanContinuesThePublishTrace() async throws {
+    @Test func theProcessSpanContinuesTheSendTrace() async throws {
         let tracer = InMemoryTracer()
         let bus = EventBus(.memory) {
             TracingEventMiddleware()
@@ -22,12 +22,12 @@ struct TracingEventMiddlewareTests {
         }
 
         let spans = tracer.finishedSpans
-        let publish = try #require(spans.first { $0.operationName == "publish \(OrderPlaced.eventName)" })
+        let send = try #require(spans.first { $0.operationName == "send \(OrderPlaced.eventName)" })
         let process = try #require(spans.first { $0.operationName == "process \(OrderPlaced.eventName)" })
-        #expect(publish.kind == .producer)
+        #expect(send.kind == .producer)
         #expect(process.kind == .consumer)
-        #expect(process.traceID == publish.traceID)
-        #expect(process.parentSpanID == publish.spanID)
+        #expect(process.traceID == send.traceID)
+        #expect(process.parentSpanID == send.spanID)
     }
 
     @Test func nothingIsTracedWithoutTheMiddleware() async throws {

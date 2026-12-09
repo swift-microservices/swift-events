@@ -2,7 +2,10 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE for license information.
 
-/// Middleware added by an `if`/`else` or `switch` in an ``EventMiddlewareBuilder``.
+/// The middleware an `if`/`else` or `switch` adds in an ``EventMiddlewareBuilder``.
+///
+/// You don't create this type yourself: the builder does, so each branch can
+/// hold a different middleware type.
 public struct ConditionalEventMiddleware<First: EventMiddleware, Second: EventMiddleware>: EventMiddleware {
     enum Branch: Sendable {
         case first(First)
@@ -13,7 +16,7 @@ public struct ConditionalEventMiddleware<First: EventMiddleware, Second: EventMi
 
     public func publish(
         _ envelope: EventEnvelope,
-        next: (EventEnvelope) async throws -> Void
+        next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
     ) async throws {
         switch branch {
         case .first(let middleware): try await middleware.publish(envelope, next: next)
@@ -24,7 +27,7 @@ public struct ConditionalEventMiddleware<First: EventMiddleware, Second: EventMi
     public func handle(
         _ envelope: EventEnvelope,
         context: EventContext,
-        next: (EventEnvelope, EventContext) async throws -> Void
+        next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
     ) async throws {
         switch branch {
         case .first(let middleware): try await middleware.handle(envelope, context: context, next: next)

@@ -8,44 +8,53 @@ public import FoundationEssentials
 public import Foundation
 #endif
 
-/// CloudEvents 1.0 binary content mode: the payload is the message body, and
-/// every attribute is a message header.
-///
-/// | Envelope | Header |
-/// |---|---|
-/// | (spec version) | `<prefix>specversion` = `1.0` |
-/// | ``EventEnvelope/id`` | `<prefix>id` |
-/// | ``EventEnvelope/name`` | `<prefix>type` |
-/// | ``EventEnvelope/source`` | `<prefix>source` |
-/// | ``EventEnvelope/publishedAt`` | `<prefix>time` (RFC 3339) |
-/// | ``EventEnvelope/correlationId`` | `<prefix>correlationid` |
-/// | ``EventEnvelope/causationId`` | `<prefix>causationid`, if set |
-/// | ``EventEnvelope/partitionKey`` | `<prefix>partitionkey`, if set |
-/// | ``EventEnvelope/contentType`` | `content-type` |
-/// | ``EventEnvelope/headers`` | as-is |
-///
-/// The prefix depends on the protocol binding: `ce_` for Kafka and AMQP,
-/// `ce-` for HTTP. A Kafka transport should also use the partition key, when
-/// present, as the record key.
+// CloudEvents 1.0 binary content mode: the payload is the message body, and
+// every attribute is a message header.
 extension EventEnvelope {
-    /// The CloudEvents spec version written and accepted.
+    /// The CloudEvents specification version that envelopes are written in.
     public static let cloudEventsSpecVersion = "1.0"
 
     private static let contentTypeHeader = "content-type"
-    private static let timeFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 
-    /// The envelope's headers in CloudEvents binary content mode.
+    /// The envelope's message headers in CloudEvents binary content mode.
     ///
-    /// Send ``payload`` as the message body.
+    /// Send ``payload`` as the message body. Each attribute becomes a header
+    /// named after it, behind `prefix`, which the protocol binding defines:
+    ///
+    /// | Binding | Prefix |
+    /// | --- | --- |
+    /// | Kafka | `ce_` |
+    /// | AMQP | `cloudEvents_` |
+    /// | HTTP | `ce-` |
+    ///
+    /// Valkey and Redis streams have no binding; use `ce_`. HTTP also requires
+    /// header values outside printable ASCII to be percent-encoded, which an
+    /// HTTP transport must do itself. A Kafka transport should send
+    /// ``partitionKey``, when present, as the record key.
+    ///
+    /// | Envelope | Header |
+    /// | --- | --- |
+    /// | | `specversion`: `1.0` |
+    /// | ``id`` | `id` |
+    /// | ``name`` | `type` |
+    /// | ``source`` | `source` |
+    /// | ``publishedAt`` | `time`, in RFC 3339 |
+    /// | ``correlationId`` | `correlationid` |
+    /// | ``causationId`` | `causationid`, when set |
+    /// | ``partitionKey`` | `partitionkey`, when set |
+    /// | ``contentType`` | `content-type`, without the prefix |
+    /// | ``headers`` | each header as it is |
     ///
     /// Attribute headers replace any of ``headers`` with the same name.
+    ///
+    /// - Parameter prefix: The binding's attribute prefix.
     public func cloudEventsHeaders(prefix: String = "ce_") -> [String: String] {
         var result = headers
         result[prefix + "specversion"] = Self.cloudEventsSpecVersion
         result[prefix + "id"] = id.value
         result[prefix + "type"] = name
         result[prefix + "source"] = source
-        result[prefix + "time"] = Self.timeFormat.format(publishedAt)
+        result[prefix + "time"] = RFC3339.string(from: publishedAt)
         result[prefix + "correlationid"] = correlationId.value
         result[prefix + "causationid"] = causationId?.value
         result[prefix + "partitionkey"] = partitionKey
@@ -54,60 +63,55 @@ extension EventEnvelope {
     }
 
     /// Reads an envelope from a message in CloudEvents binary content mode,
-    /// including ones from other CloudEvents producers.
+    /// including one from another CloudEvents producer.
     ///
-    /// Missing optional attributes get defaults: ``correlationId`` becomes the
-    /// event's own ID, ``publishedAt`` the time of reading, and
-    /// ``contentType`` JSON. Headers that aren't attributes this envelope
-    /// models, including other CloudEvents extensions, stay in ``headers``.
+    /// Header names are matched case-insensitively. Missing optional attributes
+    /// get defaults: ``correlationId`` becomes the event's own ID,
+    /// ``publishedAt`` the time of reading, and ``contentType`` JSON. Headers
+    /// this envelope doesn't model, including other CloudEvents attributes such
+    /// as `subject` and extensions, stay in ``headers`` under their original
+    /// names.
     ///
-    /// - Throws: ``EventBusError/Code/invalidEnvelope`` when `specversion`,
-    ///   `id`, `type` or `source` is missing, the spec version isn't 1.x, or
-    ///   `time` isn't RFC 3339.
+    /// - Parameters:
+    ///   - cloudEventsHeaders: The message's headers.
+    ///   - prefix: The binding's attribute prefix, as in ``cloudEventsHeaders(prefix:)``.
+    ///   - payload: The message body.
+    /// - Throws: ``EventBusError/Code/invalidEnvelope`` when `specversion`, `id`,
+    ///   `type` or `source` is missing or empty, the specification version isn't
+    ///   1.x, or `time` isn't RFC 3339.
     public init(
         cloudEventsHeaders: [String: String],
         prefix: String = "ce_",
         payload: Data
     ) throws(EventBusError) {
         var headers = cloudEventsHeaders
-        func take(_ attribute: String) -> String? {
-            headers.removeValue(forKey: prefix + attribute).flatMap { $0.isEmpty ? nil : $0 }
+        func take(_ header: String) -> String? {
+            guard let key = headers.keys.first(where: { $0.lowercased() == header.lowercased() }) else { return nil }
+            return headers.removeValue(forKey: key).flatMap { $0.isEmpty ? nil : $0 }
         }
 
-        let name = take("type")
-        func invalid() -> EventBusError {
-            EventBusError(code: .invalidEnvelope, eventName: name)
-        }
-
-        guard let specVersion = take("specversion"), specVersion.hasPrefix("1.") else { throw invalid() }
-        guard let id = take("id"), let name, let source = take("source") else { throw invalid() }
+        let name = take(prefix + "type")
+        let invalid = EventBusError(code: .invalidEnvelope, eventName: name)
+        guard let specVersion = take(prefix + "specversion"), specVersion.hasPrefix("1.") else { throw invalid }
+        guard let id = take(prefix + "id"), let name, let source = take(prefix + "source") else { throw invalid }
 
         var publishedAt = Date.now
-        if let time = take("time") {
-            guard let parsed = Self.parseTime(time) else { throw invalid() }
-            publishedAt = parsed
+        if let time = take(prefix + "time") {
+            guard let date = RFC3339.date(from: time) else { throw invalid }
+            publishedAt = date
         }
-
-        // HTTP header names are case-insensitive.
-        let contentTypeKey = headers.keys.first { $0.lowercased() == Self.contentTypeHeader }
-        let contentType = contentTypeKey.flatMap { headers.removeValue(forKey: $0) }
 
         self.init(
             id: EventID(id),
             name: name,
             source: source,
             publishedAt: publishedAt,
-            correlationId: take("correlationid").map(EventID.init),
-            causationId: take("causationid").map(EventID.init),
-            partitionKey: take("partitionkey"),
-            contentType: contentType ?? Self.jsonContentType,
+            correlationId: take(prefix + "correlationid").map(EventID.init),
+            causationId: take(prefix + "causationid").map(EventID.init),
+            partitionKey: take(prefix + "partitionkey"),
+            contentType: take(Self.contentTypeHeader) ?? Self.jsonContentType,
             headers: headers,
             payload: payload
         )
-    }
-
-    private static func parseTime(_ time: String) -> Date? {
-        if let date = try? timeFormat.parse(time) { return date }
-        return try? Date.ISO8601FormatStyle().parse(time)
     }
 }

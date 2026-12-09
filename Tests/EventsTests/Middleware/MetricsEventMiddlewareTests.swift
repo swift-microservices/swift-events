@@ -4,6 +4,7 @@
 
 import Events
 import MetricsTestKit
+import ServiceLifecycleTestKit
 import Testing
 
 @Suite(.timeLimit(.minutes(1)))
@@ -30,6 +31,29 @@ struct MetricsEventMiddlewareTests {
         #expect(handled(billing, "failure") == 1)
         #expect(handled(("group", "email"), "decoding_failure") == 2)
         #expect(try metrics.expectTimer("events.handler.duration", [event, billing]).values.count == 2)
+    }
+
+    @Test func handlersInterruptedByShutdownAreNotRecorded() async throws {
+        let bus = EventBus(.memory) {
+            MetricsEventMiddleware(factory: metrics)
+        }
+        let gate = Gate()
+        let started = Recorder<Void>()
+        bus.subscribe(to: OrderPlaced.self, group: "billing") { event, _ in
+            started.record(())
+            await gate.wait()
+            // Fails with .stopped: the bus is shutting down.
+            try await bus.publish(InvoiceCreated(orderId: event.orderId))
+        }
+
+        try await bus.publish(OrderPlaced(orderId: 1))
+        try await runUntilShutdown(bus) { trigger in
+            _ = await started.next(1)
+            trigger.triggerGracefulShutdown()
+            gate.open()
+        }
+
+        #expect(metrics.counters(label: "events.handled").isEmpty)
     }
 
     @Test func failedPublishesAreNotCounted() async throws {

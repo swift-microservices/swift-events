@@ -2,47 +2,77 @@
 // SPDX-License-Identifier: MIT
 // See LICENSE for license information.
 
-/// Moves events between publishers and subscription groups.
+/// A carrier of events between publishers and subscription groups, such as a
+/// message broker.
 ///
 /// The ``EventBus`` owns everything else: encoding, handler lookup,
-/// concurrency, logging, tracing, metrics and shutdown.
+/// concurrency, logging, middleware and shutdown. A transport moves
+/// ``EventEnvelope`` values, and the bus calls it as follows:
 ///
-/// The bus uses a transport in this order:
+/// 1. ``register(_:)`` for each subscription, before the bus runs.
+/// 2. ``withDeliveries(_:)`` once, for as long as the bus runs.
+/// 3. ``acknowledge(_:)`` after each delivery's handler finishes.
+/// 4. ``stop()`` when the bus starts shutting down, which can be before
+///    ``withDeliveries(_:)`` calls its body, and before the last
+///    acknowledgements while the bus drains.
 ///
-/// 1. ``registerSubscription(_:)`` for each subscription, before it runs.
-/// 2. ``withDeliveries(_:)`` once, for as long as the bus runs. Open the
-///    connections and consumers you need for receiving inside this call, and
-///    close them before it returns.
-/// 3. ``acknowledge(_:)`` after each delivery's handler finished, whether it
-///    succeeded or failed. Not called for deliveries whose handler was
-///    cancelled, so a durable transport delivers those again.
-/// 4. ``stop()`` when the bus shuts down.
+/// ``publish(_:)`` can be called at any time, from any task. A transport that
+/// needs a client running for publishing, such as a Kafka producer, leaves
+/// that client's lifetime to the application, which runs it in the
+/// `ServiceGroup` ahead of the bus.
 ///
-/// ``publish(_:)`` can be called at any time, from any task.
+/// See <doc:WritingATransport> for the full contract.
 public protocol EventTransport: Sendable {
-    /// What the transport needs to acknowledge a delivery.
+    /// What the transport needs to acknowledge a delivery, such as a Kafka
+    /// offset or a Valkey stream entry ID.
     associatedtype Receipt: Sendable
-    /// Deliveries in arrival order. Use `Never` as the failure type when the
-    /// sequence can't fail.
+
+    /// The deliveries for this process's subscriptions, in arrival order.
+    ///
+    /// Use `Never` as the failure type when the sequence can't fail.
     associatedtype Deliveries: AsyncSequence<EventDelivery<Receipt>, Deliveries.Failure>
 
-    /// Called for each subscription before the bus starts running.
-    func registerSubscription(_ key: EventSubscriptionKey)
+    /// Registers a subscription.
+    ///
+    /// Called once per subscription, synchronously, before the bus runs.
+    /// Record it here, and set up the broker's consumer group in
+    /// ``withDeliveries(_:)``.
+    func register(_ subscription: EventSubscription)
 
-    /// Hand an event to every group subscribed to its name.
+    /// Sends an event to its subscribers.
+    ///
+    /// Called at any time, from any task, including by handlers while the bus
+    /// drains after ``stop()``. A broker transport keeps publishing until the
+    /// application tears its client down.
     func publish(_ envelope: EventEnvelope) async throws
 
-    /// Runs `body` with the stream of deliveries. Called once, when the bus
-    /// starts running, and returns when the bus has finished handling them.
-    func withDeliveries(_ body: (Deliveries) async throws -> Void) async throws
+    /// Runs `body` with the deliveries for the registered subscriptions.
+    ///
+    /// Called once, when the bus starts running. Open the connections and
+    /// consumers needed for receiving here, and close them before returning:
+    /// `body` returns when the bus has handled every delivery it took, and
+    /// acknowledged each one shutdown didn't interrupt.
+    ///
+    /// Finish the sequence only after ``stop()``, once the deliveries already
+    /// received are delivered. Throw from it only when receiving itself fails,
+    /// which ends the bus's `run()`: skip a single message that can't be read,
+    /// such as an invalid envelope, after logging and acknowledging it.
+    func withDeliveries(_ body: nonisolated(nonsending) (Deliveries) async throws -> Void) async throws
 
     /// Marks a delivery as handled.
     ///
-    /// With more than one concurrent handler, deliveries can be acknowledged
-    /// out of order.
+    /// Called once the delivery's handler finished, whether it succeeded or
+    /// failed, including for deliveries handled after ``stop()``. Not called
+    /// for a delivery whose handler was interrupted by shutdown, so a durable
+    /// transport delivers it again. With several handlers running at once,
+    /// deliveries can be acknowledged out of order.
     func acknowledge(_ delivery: EventDelivery<Receipt>) async throws
 
-    /// Stop delivering. ``Deliveries`` finishes after the deliveries already
-    /// received, so the bus can drain them.
+    /// Stops receiving.
+    ///
+    /// Called when the bus starts shutting down, possibly before
+    /// ``withDeliveries(_:)`` calls its body, and possibly more than once: on
+    /// graceful shutdown and again on cancellation. It's called synchronously,
+    /// from any thread, so it must return quickly without blocking.
     func stop()
 }

@@ -9,7 +9,7 @@ struct EventMiddlewareChain<Outer: EventMiddleware, Inner: EventMiddleware>: Eve
 
     func publish(
         _ envelope: EventEnvelope,
-        next: (EventEnvelope) async throws -> Void
+        next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
     ) async throws {
         try await outer.publish(envelope) { envelope in
             try await inner.publish(envelope, next: next)
@@ -19,10 +19,10 @@ struct EventMiddlewareChain<Outer: EventMiddleware, Inner: EventMiddleware>: Eve
     func handle(
         _ envelope: EventEnvelope,
         context: EventContext,
-        next: (EventEnvelope, EventContext) async throws -> Void
+        next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
     ) async throws {
-        try await outer.handle(envelope, context: context) { envelope, context in
-            try await inner.handle(envelope, context: context, next: next)
+        try await outer.handle(envelope, context: context) { envelope in
+            try await inner.handle(envelope, context: EventContext(envelope: envelope, group: context.group), next: next)
         }
     }
 }

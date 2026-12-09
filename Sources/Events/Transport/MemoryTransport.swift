@@ -4,15 +4,19 @@
 
 import Synchronization
 
-/// In-process transport.
+/// An in-process transport, for events between the modules of one service.
 ///
-/// Events live in memory only and are lost if the process exits before they
-/// are handled. Payloads are still encoded, so moving to another transport
-/// later doesn't change behaviour.
+/// Events live in memory only and are lost if the process exits before they're
+/// handled. Payloads are still encoded, so moving to a broker transport later
+/// doesn't change behavior.
 ///
-/// The buffer holds up to `capacity` events. Publishing to a full buffer throws
+/// The buffer holds up to `capacity` events, each counted once however many
+/// groups receive it. Publishing to a full buffer throws
 /// ``EventBusError/Code/bufferFull`` instead of waiting, so a handler that
-/// publishes can never deadlock the bus.
+/// publishes can never deadlock the bus. Events no group subscribes to are
+/// dropped without taking space. Once the bus starts shutting down, publishing
+/// throws ``EventBusError/Code/stopped``, since no handler would run for the
+/// event.
 public final class MemoryTransport: EventTransport {
     public typealias Receipt = Void
 
@@ -41,8 +45,8 @@ public final class MemoryTransport: EventTransport {
         )
     }
 
-    public func registerSubscription(_ key: EventSubscriptionKey) {
-        state.withLock { _ = $0.subscriptions[key.eventName, default: []].insert(key.group) }
+    public func register(_ subscription: EventSubscription) {
+        state.withLock { _ = $0.subscriptions[subscription.eventName, default: []].insert(subscription.group) }
     }
 
     public func publish(_ envelope: EventEnvelope) async throws {
@@ -67,7 +71,7 @@ public final class MemoryTransport: EventTransport {
         }
     }
 
-    public func withDeliveries(_ body: (Deliveries) async throws -> Void) async throws {
+    public func withDeliveries(_ body: nonisolated(nonsending) (Deliveries) async throws -> Void) async throws {
         state.withLock { state in
             precondition(!state.isConsumed, "MemoryTransport deliveries consumed twice. Is the EventBus running twice?")
             state.isConsumed = true
@@ -75,7 +79,7 @@ public final class MemoryTransport: EventTransport {
         try await body(Deliveries(events: events))
     }
 
-    /// Nothing to acknowledge: events leave memory once delivered.
+    /// Does nothing: events leave memory once delivered.
     public func acknowledge(_ delivery: EventDelivery<Void>) async throws {}
 
     public func stop() {
@@ -85,10 +89,10 @@ public final class MemoryTransport: EventTransport {
 }
 
 extension EventTransport where Self == MemoryTransport {
-    /// In-process, non-durable transport buffering up to 10,000 events.
+    /// An in-process transport that buffers up to 10,000 events.
     public static var memory: MemoryTransport { .memory(capacity: 10_000) }
 
-    /// In-process, non-durable transport buffering up to `capacity` events.
+    /// An in-process transport that buffers up to `capacity` events.
     public static func memory(capacity: Int) -> MemoryTransport {
         MemoryTransport(capacity: capacity)
     }

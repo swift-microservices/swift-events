@@ -3,6 +3,7 @@
 // See LICENSE for license information.
 
 import Events
+import Foundation
 
 struct OrderPlaced: Event, Equatable {
     static let eventName = "orders.order-placed.v1"
@@ -14,6 +15,22 @@ struct OrderShipped: Event {
     let orderId: Int
 
     var partitionKey: String? { "order-\(orderId)" }
+}
+
+/// One step of an order's processing, kept in order by order.
+struct OrderStep: Event {
+    static let eventName = "orders.order-step.v1"
+    let orderId: Int
+    let step: Int
+
+    var partitionKey: String? { "order-\(orderId)" }
+}
+
+/// An event with a date, to check how payloads encode dates.
+struct OrderScheduled: Event, Equatable {
+    static let eventName = "orders.order-scheduled.v1"
+    let orderId: Int
+    let deliverAt: Date
 }
 
 struct InvoiceCreated: Event {

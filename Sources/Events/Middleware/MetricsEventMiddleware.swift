@@ -4,16 +4,18 @@
 
 public import Metrics
 
-/// Records publishing and handling metrics with swift-metrics.
+/// A middleware that records publishing and handling metrics with
+/// swift-metrics.
 ///
 /// | Metric | Type | Dimensions |
-/// |---|---|---|
-/// | `events.published` | counter | `event` |
-/// | `events.handled` | counter | `event`, `group`, `outcome` |
-/// | `events.handler.duration` | timer | `event`, `group` |
+/// | --- | --- | --- |
+/// | `events.published` | Counter | `event` |
+/// | `events.handled` | Counter | `event`, `group`, `outcome` |
+/// | `events.handler.duration` | Timer, in seconds | `event`, `group` |
 ///
-/// `outcome` is `success`, `failure` or `decoding_failure`. Handlers cancelled
-/// by shutdown aren't recorded.
+/// `outcome` is `success`, `failure` or `decoding_failure`. Only events the
+/// transport accepted are counted as published, and handlers interrupted by
+/// shutdown aren't recorded.
 ///
 /// ```swift
 /// let events = EventBus(.memory) {
@@ -25,37 +27,39 @@ public struct MetricsEventMiddleware: EventMiddleware {
     /// metrics after creating the bus still works.
     let factory: (any MetricsFactory)?
 
-    /// - Parameter factory: Where metrics are recorded. Defaults to
-    ///   `MetricsSystem.factory`.
+    /// Creates the middleware.
+    ///
+    /// - Parameter factory: Where metrics are recorded. Defaults to `MetricsSystem.factory`.
     public init(factory: (any MetricsFactory)? = nil) {
         self.factory = factory
     }
 
     public func publish(
         _ envelope: EventEnvelope,
-        next: (EventEnvelope) async throws -> Void
+        next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
     ) async throws {
         try await next(envelope)
-        Counter(label: "events.published", dimensions: [("event", envelope.name)], factory: resolvedFactory)
-            .increment()
+        Counter(label: "events.published", dimensions: [("event", envelope.name)], factory: resolvedFactory).increment()
     }
 
     public func handle(
         _ envelope: EventEnvelope,
         context: EventContext,
-        next: (EventEnvelope, EventContext) async throws -> Void
+        next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
     ) async throws {
         let start = ContinuousClock.now
         do {
-            try await next(envelope, context)
-            record(envelope, context, outcome: "success", since: start)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let error as DecodingError {
-            record(envelope, context, outcome: "decoding_failure", since: start)
-            throw error
+            try await next(envelope)
+            record(envelope, context, outcome: "success", duration: .now - start)
         } catch {
-            record(envelope, context, outcome: "failure", since: start)
+            switch error {
+            case _ where error.isShutdownInterruption:
+                break
+            case is DecodingError:
+                record(envelope, context, outcome: "decoding_failure", duration: .now - start)
+            default:
+                record(envelope, context, outcome: "failure", duration: .now - start)
+            }
             throw error
         }
     }
@@ -64,12 +68,7 @@ public struct MetricsEventMiddleware: EventMiddleware {
         factory ?? MetricsSystem.factory
     }
 
-    private func record(
-        _ envelope: EventEnvelope,
-        _ context: EventContext,
-        outcome: String,
-        since start: ContinuousClock.Instant
-    ) {
+    private func record(_ envelope: EventEnvelope, _ context: EventContext, outcome: String, duration: Duration) {
         let factory = resolvedFactory
         Counter(
             label: "events.handled",
@@ -79,14 +78,8 @@ public struct MetricsEventMiddleware: EventMiddleware {
         Timer(
             label: "events.handler.duration",
             dimensions: [("event", envelope.name), ("group", context.group)],
+            preferredDisplayUnit: .seconds,
             factory: factory
-        ).recordNanoseconds(start.duration(to: .now).nanoseconds)
-    }
-}
-
-extension Duration {
-    fileprivate var nanoseconds: Int64 {
-        let (seconds, attoseconds) = components
-        return seconds * 1_000_000_000 + attoseconds / 1_000_000_000
+        ).record(duration: duration)
     }
 }

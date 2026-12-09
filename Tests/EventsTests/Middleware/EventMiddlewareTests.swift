@@ -10,7 +10,7 @@ struct TraceMiddleware: EventMiddleware {
     let name: String
     let trace: Recorder<String>
 
-    func publish(_ envelope: EventEnvelope, next: (EventEnvelope) async throws -> Void) async throws {
+    func publish(_ envelope: EventEnvelope, next: nonisolated(nonsending) (EventEnvelope) async throws -> Void) async throws {
         trace.record("\(name) publish in")
         try await next(envelope)
         trace.record("\(name) publish out")
@@ -19,10 +19,10 @@ struct TraceMiddleware: EventMiddleware {
     func handle(
         _ envelope: EventEnvelope,
         context: EventContext,
-        next: (EventEnvelope, EventContext) async throws -> Void
+        next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
     ) async throws {
         trace.record("\(name) handle in")
-        try await next(envelope, context)
+        try await next(envelope)
         trace.record("\(name) handle out")
     }
 }
@@ -52,9 +52,17 @@ struct EventMiddlewareTests {
 
     @Test func publishMiddlewareCanChangeTheEnvelope() async throws {
         struct AddTenant: EventMiddleware {
-            func publish(_ envelope: EventEnvelope, next: (EventEnvelope) async throws -> Void) async throws {
+            func publish(_ envelope: EventEnvelope, next: nonisolated(nonsending) (EventEnvelope) async throws -> Void) async throws {
                 var envelope = envelope
                 envelope.headers["tenant"] = "acme"
+                try await next(envelope)
+            }
+
+            func handle(
+                _ envelope: EventEnvelope,
+                context: EventContext,
+                next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
+            ) async throws {
                 try await next(envelope)
             }
         }
@@ -73,16 +81,72 @@ struct EventMiddlewareTests {
         #expect(await headers.all() == [["correlation": "abc", "tenant": "acme"]])
     }
 
-    @Test func handleMiddlewareSeesHandlerAndDecodingErrors() async throws {
-        struct RecordErrors: EventMiddleware {
-            let errors: Recorder<String>
+    @Test func handleMiddlewareCanChangeWhatTheHandlerSees() async throws {
+        struct MarkReplayed: EventMiddleware {
+            func publish(_ envelope: EventEnvelope, next: nonisolated(nonsending) (EventEnvelope) async throws -> Void) async throws {
+                try await next(envelope)
+            }
+
             func handle(
                 _ envelope: EventEnvelope,
                 context: EventContext,
-                next: (EventEnvelope, EventContext) async throws -> Void
+                next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
+            ) async throws {
+                var envelope = envelope
+                envelope.headers["replayed"] = "true"
+                try await next(envelope)
+            }
+        }
+
+        struct RecordContextHeaders: EventMiddleware {
+            let headers: Recorder<[String: String]>
+
+            func publish(_ envelope: EventEnvelope, next: nonisolated(nonsending) (EventEnvelope) async throws -> Void) async throws {
+                try await next(envelope)
+            }
+
+            func handle(
+                _ envelope: EventEnvelope,
+                context: EventContext,
+                next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
+            ) async throws {
+                headers.record(context.headers)
+                try await next(envelope)
+            }
+        }
+
+        let middlewareHeaders = Recorder<[String: String]>()
+        let handlerHeaders = Recorder<[String: String]>()
+        let bus = EventBus(.memory) {
+            MarkReplayed()
+            RecordContextHeaders(headers: middlewareHeaders)
+        }
+        bus.subscribe(to: OrderPlaced.self, group: "billing") { _, context in
+            handlerHeaders.record(context.headers)
+        }
+
+        try await bus.publish(OrderPlaced(orderId: 1))
+        try await runUntilDrained(bus)
+
+        #expect(await middlewareHeaders.all() == [["replayed": "true"]], "Later middleware see the change")
+        #expect(await handlerHeaders.all() == [["replayed": "true"]], "The handler sees the change")
+    }
+
+    @Test func handleMiddlewareSeesHandlerAndDecodingErrors() async throws {
+        struct RecordErrors: EventMiddleware {
+            let errors: Recorder<String>
+
+            func publish(_ envelope: EventEnvelope, next: nonisolated(nonsending) (EventEnvelope) async throws -> Void) async throws {
+                try await next(envelope)
+            }
+
+            func handle(
+                _ envelope: EventEnvelope,
+                context: EventContext,
+                next: nonisolated(nonsending) (EventEnvelope) async throws -> Void
             ) async throws {
                 do {
-                    try await next(envelope, context)
+                    try await next(envelope)
                 } catch {
                     errors.record(String(describing: type(of: error)))
                     throw error

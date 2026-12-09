@@ -34,6 +34,17 @@ struct MemoryTransportTests {
         #expect(await groups.all().sorted() == ["billing", "email"])
     }
 
+    @Test func publishingAfterShutdownThrowsStopped() async throws {
+        let bus = makeBus()
+        try await runUntilDrained(bus)
+
+        let error = await #expect(throws: EventBusError.self) {
+            try await bus.publish(OrderPlaced(orderId: 1))
+        }
+        #expect(error?.code == .stopped)
+        #expect(error?.eventName == OrderPlaced.eventName)
+    }
+
     @Test func eventsWithoutSubscribersTakeNoBufferSpace() async throws {
         let bus = makeBus(capacity: 1)
         bus.subscribe(to: OrderPlaced.self, group: "billing") { _, _ in }
